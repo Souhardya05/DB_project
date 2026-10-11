@@ -1,6 +1,6 @@
 import re
 from pydantic import BaseModel, Field, field_validator, model_validator
-from typing import List, Optional, Literal
+from typing import List, Optional, Literal, TypedDict
 
 EntityType = Literal[
     "Person", "Organization", "Location", "Event", "Concept",
@@ -127,3 +127,16 @@ class GraphExtraction(BaseModel):
             if t.source_entity_id in ids and t.target_entity_id in ids
         ]
         return self
+
+
+class GraphRAGState(TypedDict, total=False):
+    """State passed between nodes in the LangGraph retrieval workflow."""
+    query: str
+    extracted_entities: List[str]
+    retrieved_chunks: List[str]
+    source_references: List[str]
+    resolved_graph_node_ids: List[str]
+    subgraph_triples: List[str]
+    cypher_queries_executed: List[str]
+    subgraph_hash: str
+    final_answer: str

@@ -1,5 +1,6 @@
 import os
 import time
+from pathlib import Path
 from dotenv import load_dotenv
 
 # MUST come before importing database.py
@@ -71,25 +72,34 @@ def ingest_pdf(file_path: str):
             "Do not provide conversational text.\n\n"
             f"Text:\n{chunk.page_content}"
         )
+        node_ids = []
+        stop_after_chunk = False
         try:
             extracted_graph = extract_with_retry(structured_llm, prompt)
-            if not extracted_graph or not extracted_graph.entities:
-                continue
+            if extracted_graph and extracted_graph.entities:
+                graph_db.insert_graph_extraction(extracted_graph)
+                node_ids = [entity.id for entity in extracted_graph.entities]
+        except AuthError as e:
+            # Keep the text retrievable even if Neo4j credentials are incorrect.
+            print(f"🛑 Neo4j authentication failed; indexing text without graph links: {e}")
+            stop_after_chunk = True
+        except Exception as e:
+            print(f"❌ Graph extraction failed for chunk {i+1}; indexing text only: {e}")
 
-            graph_db.insert_graph_extraction(extracted_graph)
-
-            node_ids = [e.id for e in extracted_graph.entities]
+        try:
+            source = Path(chunk.metadata.get("source", file_path)).name
+            page = chunk.metadata.get("page")
+            source_reference = f"{source} (page {page + 1})" if isinstance(page, int) else source
             vector_store.ingest_chunks(
                 text_chunks=[chunk.page_content],
                 graph_node_ids=[node_ids],
+                source_references=[source_reference],
             )
-
-        except AuthError as e:
-            # Stop immediately; retrying only triggers Neo4j's rate limit
-            print(f"🛑 Neo4j authentication failed, aborting: {e}")
-            break
         except Exception as e:
-            print(f"❌ Failed to process chunk {i+1}: {e}")
+            print(f"❌ Vector indexing failed for chunk {i+1}: {e}")
+
+        if stop_after_chunk:
+            break
 
     print("\n✅ Ingestion finished.")
 

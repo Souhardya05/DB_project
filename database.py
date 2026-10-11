@@ -60,13 +60,19 @@ class VectorStoreManager:
         """Generate a deterministic UUID from text."""
         return str(uuid.uuid5(uuid.NAMESPACE_DNS, text))
 
-    def ingest_chunks(self, text_chunks: List[str], graph_node_ids: List[List[str]]):
+    def ingest_chunks(
+        self,
+        text_chunks: List[str],
+        graph_node_ids: List[List[str]],
+        source_references: Optional[List[str]] = None,
+    ):
         """
         Ingest chunks into Qdrant.
         The payload includes `graph_node_ids`, which map to Neo4j Entity ids.
         """
         embeddings = list(self.embedding_model.embed(text_chunks))
 
+        source_references = source_references or [""] * len(text_chunks)
         points = []
         for i, (chunk, vector) in enumerate(zip(text_chunks, embeddings)):
             points.append(
@@ -77,6 +83,7 @@ class VectorStoreManager:
                         "text": chunk,
                         # Explicit linkage to the knowledge graph
                         "graph_node_ids": graph_node_ids[i],
+                        "source_reference": source_references[i],
                     },
                 )
             )
@@ -111,7 +118,7 @@ class GraphDBManager:
         # Read from .env; explicit arguments override. No silent fallbacks,
         # so a missing variable raises a KeyError instead of using a wrong default.
         uri = uri or os.environ["NEO4J_URI"]
-        user = user or os.environ["NEO4J_USERNAME"]
+        user = user or os.getenv("NEO4J_USERNAME") or os.environ["NEO4J_USER"]
         password = password or os.environ["NEO4J_PASSWORD"]
 
         self.driver = GraphDatabase.driver(uri, auth=(user, password))
@@ -129,8 +136,8 @@ class GraphDBManager:
         self.driver.close()
 
     def canonicalize_entity_id(self, entity_name: str) -> str:
-        """Entity canonicalization: lowercase and replace spaces with underscores."""
-        return entity_name.strip().lower().replace(" ", "_")
+        """Keep query entity IDs consistent with schemas._canonical_id."""
+        return re.sub(r"\s+", "_", entity_name.strip().lower())
 
     def insert_graph_extraction(self, extraction: GraphExtraction):
         """Push extracted entities and triples into Neo4j (no APOC needed)."""

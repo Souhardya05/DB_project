@@ -1,72 +1,85 @@
 # Hybrid Graph RAG Pipeline
 
-A production-ready Retrieval-Augmented Generation (RAG) pipeline utilizing a dual-index architecture. This system combines the semantic search capabilities of a Vector Database (Qdrant) with the structured relationship traversal of a Knowledge Graph (Neo4j) to provide highly accurate, context-aware LLM generation.
+A small PDF question-answering pipeline. It indexes every text chunk in Qdrant, extracts entities and relationships into Neo4j, retrieves semantically relevant chunks and nearby graph relationships, then asks Groq to answer from that evidence.
 
-## 🏗️ Architecture
+## Components
 
-- **Orchestration**: [LangGraph](https://python.langchain.com/docs/langgraph/)
-- **API Framework**: [FastAPI](https://fastapi.tiangolo.com/)
-- **Knowledge Graph**: [Neo4j](https://neo4j.com/)
-- **Vector Database**: [Qdrant](https://qdrant.tech/)
-- **LLM**: Google Gemini (via `langchain-google-genai`)
-- **Embeddings**: FastEmbed (`BAAI/bge-small-en-v1.5`)
+- FastAPI and LangGraph for the query API and orchestration
+- Qdrant for vector search, with FastEmbed `BAAI/bge-small-en-v1.5`
+- Neo4j for extracted entities and relationships
+- Groq for graph extraction and answer generation
+- SQLite for semantic answer caching, using the same FastEmbed vectors as Qdrant
 
-## 🚀 Features
+## Setup
 
-- **Dual-Index Retrieval**: Embeds unstructured text chunks in Qdrant while simultaneously mapping strict Pydantic entities and triples into Neo4j.
-- **Graph Traversal**: Uses Cypher queries to explore multi-hop relationships between entities extracted from the user's prompt.
-- **Semantic Caching Layer**: Logs every user query as a node in the graph, linking it to the entities used to answer it to speed up future identical requests.
-- **Mock Mode**: Built-in mock database layers to test the LLM and LangGraph workflow orchestration without needing to spin up Docker containers.
+Use Python 3.10 or newer. Start Neo4j and Qdrant (for example, with Docker):
 
-## 📦 Prerequisites
-
-- Python 3.9+
-- Docker Desktop (for running Neo4j and Qdrant locally)
-- A Google Gemini API Key
-
-## 🛠️ Setup Instructions
-
-### 1. Start Database Containers
-Ensure Docker is running, then spin up the local databases:
 ```bash
-# Start Neo4j
-docker run -d --name neo4j -p 7474:7474 -p 7687:7687 -e NEO4J_AUTH=neo4j/my_secure_password neo4j:latest
-
-# Start Qdrant
-docker run -d -p 6333:6333 -p 6334:6334 qdrant/qdrant
+docker run -d --name neo4j -p 7474:7474 -p 7687:7687 \
+  -e NEO4J_AUTH=neo4j/my_secure_password neo4j:latest
+docker run -d --name qdrant -p 6333:6333 -p 6334:6334 qdrant/qdrant
 ```
 
-### 2. Environment Variables
-Create a `.env` file in the root directory:
+Create `.env` in this folder:
+
 ```env
 USE_MOCKS=0
 NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=neo4j
+NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=my_secure_password
 QDRANT_URL=http://localhost:6333
-GOOGLE_API_KEY="your_gemini_api_key_here"
+GROQ_API_KEY=your_groq_api_key
+# Optional; defaults to llama-3.3-70b-versatile for API answers.
+GROQ_MODEL=llama-3.3-70b-versatile
+# Optional; defaults to a local rag_cache.sqlite3 file and cosine threshold 0.8.
+RAG_CACHE_DB=rag_cache.sqlite3
+RAG_CACHE_THRESHOLD=0.8
 ```
 
-### 3. Install Dependencies
+Install dependencies and activate the virtual environment:
+
 ```bash
-python -m venv venv
-source venv/bin/activate
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## 📖 Usage
+## Ingest a PDF
 
-### Data Ingestion
-To ingest custom documents (PDFs) into the Knowledge Graph and Vector Database:
-1. Place a PDF named `sample.pdf` in the root folder.
-2. Run the ingestion script:
+Put the document at `sample.pdf` in this folder, then run:
+
 ```bash
 python ingest.py
 ```
 
-### Running the API Server
-Start the FastAPI backend:
+Ingestion splits the PDF into overlapping passages, writes each passage to Qdrant (even if graph extraction returns no entities), and writes extracted entities and relationships to Neo4j. The first run may download the embedding model.
+
+## Ask a question
+
+Start the API from this folder:
+
 ```bash
 uvicorn main:app --reload
 ```
-You can then access the Swagger UI and test the `/rag/query` endpoint interactively at: [http://localhost:8000/docs](http://localhost:8000/docs)
+
+Open [http://localhost:8000/docs](http://localhost:8000/docs), choose `POST /rag/query`, and submit:
+
+```json
+{"query": "What does the document say about ...?"}
+```
+
+Or use curl:
+
+```bash
+curl -X POST http://localhost:8000/rag/query \
+  -H "Content-Type: application/json" \
+  -d '{"query":"What does the document say about ...?"}'
+```
+
+The response contains the answer, retrieved passage and graph counts, source references, and whether it came from cache. On a cache miss, the answer and query embedding are saved in SQLite. A later query reuses the highest-scoring cached response only when cosine similarity is strictly greater than `RAG_CACHE_THRESHOLD`; a hit increments its hit count and skips RAG generation. The similarity metric is isolated in `cosine_similarity` and is injectable into `SemanticCache` to make trying another metric straightforward. Set `RAG_CACHE_DB` to choose a different local SQLite path.
+
+Source references are recorded from the PDF filename and page number when available. The SQLite file and its WAL files are ignored by Git.
+
+## Mock mode
+
+`USE_MOCKS` defaults to `1` for the API, which uses in-memory mock retrieval and a fixed mock answer; it does not query the real indexes. Set `USE_MOCKS=0` in `.env` for database-backed retrieval and Groq generation. Ingestion requires `USE_MOCKS=0`.
