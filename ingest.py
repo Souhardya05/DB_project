@@ -58,7 +58,7 @@ def ingest_pdf(file_path: str):
     )
 
     primary_s = primary.with_structured_output(GraphExtraction, method="json_schema")
-    backup_s = backup.with_structured_output(GraphExtraction)  # function calling
+    backup_s = backup.with_structured_output(GraphExtraction, method="json_mode")
 
     # If the primary fails or returns invalid JSON, the backup tries the same prompt
     structured_llm = primary_s.with_fallbacks([backup_s])
@@ -69,7 +69,10 @@ def ingest_pdf(file_path: str):
         print(f"⚙️  Extracting Graph for chunk {i+1}/{len(chunks)}...")
         prompt = (
             "Extract a knowledge graph (entities and triples) from the following text. "
-            "Do not provide conversational text.\n\n"
+            "Do not provide conversational text. Return only a JSON object with "
+            '"entities" and "triples" arrays. Each entity must have "id", "name", '
+            '"type", and optional "description". Each triple must have '
+            '"source_entity_id", "relation", "target_entity_id", and optional "context".\n\n'
             f"Text:\n{chunk.page_content}"
         )
         node_ids = []

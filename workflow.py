@@ -17,10 +17,14 @@ class QueryEntities(BaseModel):
 
 def extract_graph_from_text(text: str, llm) -> GraphExtraction:
     """Extract a validated graph from text using an LLM with structured output."""
-    return llm.with_structured_output(GraphExtraction).invoke(
+    return llm.with_structured_output(GraphExtraction, method="json_mode").invoke(
         "Extract entities and factual relationships stated in this text. "
         "Use canonical entity IDs (lowercase words separated by underscores). "
-        "Do not infer relationships not supported by the text.\n\n"
+        "Do not infer relationships not supported by the text. "
+        'Return only a JSON object with "entities" and "triples" arrays. '
+        'Each entity must have "id", "name", "type", and optional "description". '
+        'Each triple must have "source_entity_id", "relation", "target_entity_id", '
+        'and optional "context".\n\n'
         f"Text:\n{text}"
     )
 
@@ -49,9 +53,13 @@ class GraphRAGWorkflow:
         """Extract query entities when the selected LLM supports structured output."""
         extracted_entities: List[str] = []
         if hasattr(self.llm, "with_structured_output"):
-            extracted = self.llm.with_structured_output(QueryEntities).invoke(
+            extracted = self.llm.with_structured_output(
+                QueryEntities, method="json_mode"
+            ).invoke(
                 "Identify important named entities in this question. Return an empty "
-                "list if there are none.\n\nQuestion: " + state["query"]
+                'list if there are none. Return only a JSON object in this form: '
+                '{"entities": ["entity name"]}.\n\nQuestion: '
+                + state["query"]
             )
             extracted_entities = extracted.entities
 
