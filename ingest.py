@@ -14,16 +14,6 @@ from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_groq import ChatGroq
 
-USE_MOCKS = os.getenv("USE_MOCKS", "1") == "1"
-
-if USE_MOCKS:
-    print("⚠️  USE_MOCKS=1 is set. Set USE_MOCKS=0 and start your Docker containers.")
-    exit(1)
-
-vector_store = VectorStoreManager()
-graph_db = GraphDBManager()
-
-
 def extract_with_retry(structured_llm, prompt, retries=3):
     last_err = None
     for attempt in range(retries):
@@ -35,16 +25,18 @@ def extract_with_retry(structured_llm, prompt, retries=3):
     raise last_err
 
 
-def ingest_pdf(file_path: str):
-    print(f"📄 Loading PDF: {file_path}")
+def ingest_pdf(file_path: str, vector_store, graph_db, source_name: str | None = None) -> int:
+    print(f"Loading PDF: {file_path}")
     pages = PyPDFLoader(file_path).load()
 
-    print("✂️  Chunking document...")
+    print("Chunking document...")
     splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
     chunks = splitter.split_documents(pages)
-    print(f"✅ Generated {len(chunks)} chunks.")
+    print(f"Generated {len(chunks)} chunks.")
+    if not chunks:
+        raise ValueError("No extractable text was found in the PDF.")
 
-    print("🧠 Initializing Groq LLM...")
+    print("Initializing Groq LLM...")
     primary = ChatGroq(
         model="openai/gpt-oss-20b",
         temperature=0,
@@ -65,8 +57,9 @@ def ingest_pdf(file_path: str):
     # If json_schema errors on your schema, use the default method with the llama model instead:
     # structured_llm = llm.with_structured_output(GraphExtraction)
 
+    indexed_chunks = 0
     for i, chunk in enumerate(chunks):
-        print(f"⚙️  Extracting Graph for chunk {i+1}/{len(chunks)}...")
+        print(f"Extracting graph for chunk {i+1}/{len(chunks)}...")
         prompt = (
             "Extract a knowledge graph (entities and triples) from the following text. "
             "Do not provide conversational text. Return only a JSON object with "
@@ -84,13 +77,13 @@ def ingest_pdf(file_path: str):
                 node_ids = [entity.id for entity in extracted_graph.entities]
         except AuthError as e:
             # Keep the text retrievable even if Neo4j credentials are incorrect.
-            print(f"🛑 Neo4j authentication failed; indexing text without graph links: {e}")
+            print(f"Neo4j authentication failed; indexing text without graph links: {e}")
             stop_after_chunk = True
         except Exception as e:
-            print(f"❌ Graph extraction failed for chunk {i+1}; indexing text only: {e}")
+            print(f"Graph extraction failed for chunk {i+1}; indexing text only: {e}")
 
         try:
-            source = Path(chunk.metadata.get("source", file_path)).name
+            source = source_name or Path(chunk.metadata.get("source", file_path)).name
             page = chunk.metadata.get("page")
             source_reference = f"{source} (page {page + 1})" if isinstance(page, int) else source
             vector_store.ingest_chunks(
@@ -99,17 +92,25 @@ def ingest_pdf(file_path: str):
                 source_references=[source_reference],
             )
         except Exception as e:
-            print(f"❌ Vector indexing failed for chunk {i+1}: {e}")
+            print(f"Vector indexing failed for chunk {i+1}: {e}")
+            raise RuntimeError(f"Vector indexing failed for chunk {i+1}.") from e
+        indexed_chunks += 1
 
         if stop_after_chunk:
             break
 
-    print("\n✅ Ingestion finished.")
+    print("\nIngestion finished.")
+    return indexed_chunks
 
 
 if __name__ == "__main__":
-    pdf_path = "sample.pdf"
+    if os.getenv("USE_MOCKS", "1") == "1":
+        raise SystemExit("Set USE_MOCKS=0 and start the database services before ingesting.")
+
+    vector_store = VectorStoreManager()
+    graph_db = GraphDBManager()
+    pdf_path = "Normalization.pdf"
     if os.path.exists(pdf_path):
-        ingest_pdf(pdf_path)
+        ingest_pdf(pdf_path, vector_store, graph_db)
     else:
         print(f"⚠️  Please place a '{pdf_path}' in the folder to test ingestion.")
